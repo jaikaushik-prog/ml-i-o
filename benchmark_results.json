@@ -1,0 +1,46 @@
+{
+  "benchmark_config": {
+    "batch_size": 64,
+    "data_dir": "./synthetic_data",
+    "pytorch_version": "2.9.1+cpu",
+    "cuda_available": false
+  },
+  "results": [
+    {
+      "num_workers": 1,
+      "batch_size": 64,
+      "total_samples": 5000,
+      "total_batches": 79,
+      "total_time_s": 3.6307,
+      "throughput_samples_per_s": 1377.13,
+      "scaling_efficiency_pct": 100.0
+    },
+    {
+      "num_workers": 2,
+      "batch_size": 64,
+      "total_samples": 5000,
+      "total_batches": 79,
+      "total_time_s": 4.4277,
+      "throughput_samples_per_s": 1129.24,
+      "scaling_efficiency_pct": 41.0
+    },
+    {
+      "num_workers": 4,
+      "batch_size": 64,
+      "total_samples": 5000,
+      "total_batches": 79,
+      "total_time_s": 9.2972,
+      "throughput_samples_per_s": 537.8,
+      "scaling_efficiency_pct": 9.76
+    },
+    {
+      "num_workers": 8,
+      "batch_size": 64,
+      "total_samples": 5000,
+      "total_batches": 79,
+      "total_time_s": 17.1067,
+      "throughput_samples_per_s": 292.28,
+      "scaling_efficiency_pct": 2.65
+    }
+  ]
+}

@@ -1,0 +1,132 @@
+\documentclass[11pt, a4paper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{amsmath}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{float}
+
+\title{\textbf{PyTorch DataLoader Microbenchmark \& Darshan I/O Analysis}}
+\author{Jai \\ \textit{CERN-HSF GSoC 2026 --- Technical Warm-Up Exercise} \\ \textit{Project: Characterizing I/O Performance for ML Data Loaders at Scale Using Darshan}}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{DataLoader Microbenchmark (Phases 1--3)}
+
+\subsection{Methodology}
+A synthetic dataset of 5{,}000 samples was generated as individual \texttt{.npy} files (each 48\,KiB, shape $3 \times 64 \times 64$, float32) with \texttt{seed=42} for reproducibility. A custom \texttt{SyntheticNpyDataset} class (inheriting \texttt{torch.utils.data.Dataset}) loads each sample from disk via \texttt{np.load()}. The \texttt{DataLoader} was configured with \texttt{batch\_size=64}, \texttt{persistent\_workers=True}, and \texttt{prefetch\_factor=2}, iterating the full dataset once per configuration. A warm-up pass was run before timed measurement.
+
+\subsection{Benchmark Results}
+Results obtained on a local machine (CPU-only, PyTorch 2.9.1, Windows):
+
+\begin{table}[H]
+\centering
+\caption{DataLoader benchmark results with varying \texttt{num\_workers}.}
+\begin{tabular}{cccc}
+\toprule
+\textbf{Workers} & \textbf{Time (s)} & \textbf{Throughput (samples/s)} & \textbf{Scaling Efficiency (\%)} \\
+\midrule
+1 & 3.63 & 1{,}377.1 & 100.0 \\
+2 & 4.43 & 1{,}129.2 & 41.0 \\
+4 & 9.30 & 537.8 & 9.8 \\
+8 & 17.11 & 292.3 & 2.7 \\
+\bottomrule
+\end{tabular}
+\label{tab:benchmark}
+\end{table}
+
+Scaling efficiency is defined as $E = \frac{T_1}{n \times T_n} \times 100$, where $T_1$ is the time with 1 worker and $T_n$ is the time with $n$ workers.
+
+\textbf{Key findings:} Single-worker loading is fastest for this workload. Adding workers \textit{decreases} throughput due to: (1) multiprocessing overhead (spawning processes, serializing tensors through queues), (2) disk contention from concurrent reads on the same drive, and (3) the per-sample I/O (48\,KiB) is too small for parallelism to amortize the overhead. On HPC systems with parallel filesystems and larger samples, multi-worker loading typically shows benefit.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.75\textwidth]{benchmark_throughput.png}
+    \caption{DataLoader throughput (bars) and scaling efficiency (red line) vs.\ number of workers. Throughput decreases with more workers due to multiprocessing overhead on local storage.}
+    \label{fig:benchmark}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\textwidth]{benchmark_time.png}
+    \caption{Total epoch iteration time vs.\ number of DataLoader workers.}
+    \label{fig:benchmark_time}
+\end{figure}
+
+\section{Darshan I/O Analysis}
+
+\subsection{Overview}
+Five Darshan summary reports from PyTorch FashionMNIST training on the LCRC HPC system (\texttt{batch\_size=64}, 10 epochs) with 1, 2, 4, 8, and 32 threads were analyzed.
+
+\subsection{Key Metrics}
+
+\begin{table}[H]
+\centering
+\caption{Darshan I/O metrics across thread configurations.}
+\begin{tabular}{ccccc}
+\toprule
+\textbf{Threads} & \textbf{Runtime (s)} & \textbf{Bytes Read} & \textbf{I/O Bandwidth (MiB/s)} & \textbf{Efficiency (\%)} \\
+\midrule
+1  & 244.40 & 52.58 MiB & 126.61 & 100.0 \\
+2  & 298.64 & 52.58 MiB & 242.81 & 40.9 \\
+4  & 209.87 & 52.58 MiB & 507.56 & 29.1 \\
+8  & 215.18 & 52.58 MiB & 474.52 & 14.2 \\
+32 & 228.32 & 52.58 MiB & 473.50 & 3.3 \\
+\bottomrule
+\end{tabular}
+\label{tab:darshan}
+\end{table}
+
+All runs access 8 files (5 read-only, 2 write-only). Common write access sizes are 75--90 bytes (STDERR logging).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\textwidth]{darshan_dashboard.png}
+    \caption{Darshan I/O analysis dashboard showing runtime, bandwidth, bytes read, and scaling efficiency across thread configurations.}
+    \label{fig:dashboard}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \begin{subfigure}[b]{0.48\textwidth}
+        \includegraphics[width=\textwidth]{io_bandwidth_vs_threads.png}
+        \caption{I/O bandwidth vs.\ threads.}
+        \label{fig:bandwidth}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[b]{0.48\textwidth}
+        \includegraphics[width=\textwidth]{scaling_efficiency.png}
+        \caption{Scaling efficiency.}
+        \label{fig:efficiency}
+    \end{subfigure}
+    \caption{Darshan analysis: I/O bandwidth peaks at 4 threads (507.6\,MiB/s) then degrades. Scaling efficiency drops from 100\% to 3.3\%.}
+    \label{fig:darshan_plots}
+\end{figure}
+
+\subsection{Analysis}
+
+\textbf{Q1: Does I/O scale proportionally with the number of ranks?}
+No. I/O bandwidth peaks at 4 threads (507.6\,MiB/s $\approx$ 4$\times$ baseline), then \textit{degrades} at 8 and 32 threads. The 2-thread config shows a longer runtime (298.6s vs.\ 244.4s) despite higher bandwidth---thread spawning overhead exceeds gains for this small dataset. Scaling efficiency drops: 100\% $\to$ 41\% $\to$ 29\% $\to$ 14\% $\to$ 3.3\%.
+
+\textbf{Q2: What filesystem-level issues might occur at larger scale?}
+(1)~\textit{Metadata contention}: all ranks open the same 8 files, causing lock contention on parallel filesystems.
+(2)~\textit{Redundant I/O}: each rank reads the full 52.58\,MiB instead of sharding.
+(3)~\textit{Small writes} (75--90 bytes for logging) amplify metadata overhead.
+(4)~\textit{OST contention} on shared storage targets.
+
+\textbf{Q3: What changes could improve scalability?}
+(1)~\textbf{Data sharding} via \texttt{DistributedSampler} so each rank reads unique data.
+(2)~\textbf{Larger I/O granularity} via optimized formats (HDF5 chunked, WebDataset, memory-mapped binaries).
+(3)~\textbf{Node-local staging} to NVMe/SSD before training.
+(4)~\textbf{Tune worker count} empirically (4 threads optimal here).
+(5)~\textbf{Reduce metadata operations} with persistent file handles and suppressed verbose logging.
+
+\section{Conclusions}
+
+Both the local benchmark and Darshan analysis demonstrate the same principle: \textbf{increasing parallelism does not guarantee I/O scaling.} On local storage with small files, single-threaded access is optimal. On HPC parallel filesystems, performance peaks at 4 threads then degrades. For production HEP workflows with large datasets, the key optimizations are data sharding, node-local staging, and format optimization to maximize sequential read bandwidth.
+
+\end{document}
